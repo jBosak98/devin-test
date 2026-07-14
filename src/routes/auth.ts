@@ -1,9 +1,17 @@
 import { Router } from "express";
 import type { Db } from "../db.js";
 import { hashPassword, verifyPassword, signToken } from "../auth.js";
+import { RateLimiter } from "../rateLimiter.js";
+
+const LOGIN_RATE_LIMIT_WINDOW_MS = 15 * 60 * 1000;
+const LOGIN_RATE_LIMIT_MAX_ATTEMPTS = 5;
 
 export function authRouter(db: Db): Router {
   const router = Router();
+  const loginRateLimiter = new RateLimiter({
+    windowMs: LOGIN_RATE_LIMIT_WINDOW_MS,
+    maxAttempts: LOGIN_RATE_LIMIT_MAX_ATTEMPTS,
+  });
 
   router.post("/register", (req, res) => {
     const { email, password } = req.body ?? {};
@@ -26,10 +34,19 @@ export function authRouter(db: Db): Router {
 
   router.post("/login", (req, res) => {
     const { email, password } = req.body ?? {};
+
+    if (email && loginRateLimiter.isBlocked(email)) {
+      res.status(429).json({ error: "too_many_attempts" });
+      return;
+    }
+
     const user = db
       .prepare("SELECT id, passwordHash FROM users WHERE email = ?")
       .get(email) as { id: number; passwordHash: string } | undefined;
     if (!user || !verifyPassword(password, user.passwordHash)) {
+      if (email) {
+        loginRateLimiter.recordFailure(email);
+      }
       res.status(401).json({ error: "invalid_credentials" });
       return;
     }
