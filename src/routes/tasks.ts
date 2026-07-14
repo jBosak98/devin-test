@@ -24,7 +24,7 @@ export function tasksRouter(db: Db): Router {
   router.get("/", (req: AuthedRequest, res) => {
     const page = Math.max(1, Number(req.query.page ?? 1));
     const pageSize = Math.max(1, Number(req.query.pageSize ?? 10));
-    const offset = page * pageSize;
+    const offset = (page - 1) * pageSize;
     const items = db
       .prepare("SELECT * FROM tasks WHERE userId = ? ORDER BY id LIMIT ? OFFSET ?")
       .all(req.userId, pageSize, offset);
