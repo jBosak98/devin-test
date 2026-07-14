@@ -17,6 +17,7 @@ export function createDb(path: string = ":memory:") {
       dueDate TEXT,
       status TEXT NOT NULL DEFAULT 'pending',
       createdAt TEXT NOT NULL DEFAULT (datetime('now')),
+      reminderSentAt TEXT,
       FOREIGN KEY (userId) REFERENCES users(id)
     );
   `);
