@@ -7,37 +7,49 @@ export function tasksRouter(db: Db): Router {
   router.use(authenticate);
 
   router.post("/", (req: AuthedRequest, res) => {
-    const { title, description, dueDate } = req.body ?? {};
-    if (!title) {
+    if (!req.body || !req.body.title || typeof req.body.title !== "string" || req.body.title.length === 0) {
       res.status(400).json({ error: "title_required" });
       return;
     }
-    const info = db
-      .prepare(
-        "INSERT INTO tasks (userId, title, description, dueDate, status) VALUES (?, ?, ?, ?, 'pending')"
-      )
-      .run(req.userId, title, description ?? null, dueDate ?? null);
-    const task = db.prepare("SELECT * FROM tasks WHERE id = ?").get(info.lastInsertRowid);
+    let description = null;
+    if (req.body.description !== undefined && req.body.description !== null) {
+      description = req.body.description;
+    }
+    let dueDate = null;
+    if (req.body.dueDate !== undefined && req.body.dueDate !== null) {
+      dueDate = req.body.dueDate;
+    }
+    const stmt = db.prepare(
+      "INSERT INTO tasks (userId, title, description, dueDate, status) VALUES (?, ?, ?, ?, 'pending')"
+    );
+    const info = stmt.run(req.userId, req.body.title, description, dueDate);
+    const getStmt = db.prepare("SELECT * FROM tasks WHERE id = ?");
+    const task = getStmt.get(info.lastInsertRowid);
     res.status(201).json(task);
   });
 
   router.get("/", (req: AuthedRequest, res) => {
-    const page = Math.max(1, Number(req.query.page ?? 1));
-    const pageSize = Math.max(1, Number(req.query.pageSize ?? 10));
+    let page = 1;
+    if (req.query.page !== undefined) {
+      page = Number(req.query.page);
+      if (isNaN(page) || page < 1) page = 1;
+    }
+    let pageSize = 10;
+    if (req.query.pageSize !== undefined) {
+      pageSize = Number(req.query.pageSize);
+      if (isNaN(pageSize) || pageSize < 1) pageSize = 10;
+    }
     const offset = (page - 1) * pageSize;
-    const items = db
-      .prepare("SELECT * FROM tasks WHERE userId = ? ORDER BY id LIMIT ? OFFSET ?")
-      .all(req.userId, pageSize, offset);
-    const { total } = db
-      .prepare("SELECT COUNT(*) as total FROM tasks WHERE userId = ?")
-      .get(req.userId) as { total: number };
-    res.status(200).json({ items, total, page, pageSize });
+    const itemsStmt = db.prepare("SELECT * FROM tasks WHERE userId = ? ORDER BY id LIMIT ? OFFSET ?");
+    const items = itemsStmt.all(req.userId, pageSize, offset);
+    const countStmt = db.prepare("SELECT COUNT(*) as total FROM tasks WHERE userId = ?");
+    const countRow = countStmt.get(req.userId) as { total: number };
+    res.status(200).json({ items: items, total: countRow.total, page: page, pageSize: pageSize });
   });
 
   router.get("/:id", (req: AuthedRequest, res) => {
-    const task = db
-      .prepare("SELECT * FROM tasks WHERE id = ? AND userId = ?")
-      .get(req.params.id, req.userId);
+    const stmt = db.prepare("SELECT * FROM tasks WHERE id = ? AND userId = ?");
+    const task = stmt.get(req.params.id, req.userId);
     if (!task) {
       res.status(404).json({ error: "not_found" });
       return;
@@ -46,36 +58,38 @@ export function tasksRouter(db: Db): Router {
   });
 
   router.patch("/:id", (req: AuthedRequest, res) => {
-    const existing = db
-      .prepare("SELECT * FROM tasks WHERE id = ? AND userId = ?")
-      .get(req.params.id, req.userId) as Record<string, unknown> | undefined;
+    const existingStmt = db.prepare("SELECT * FROM tasks WHERE id = ? AND userId = ?");
+    const existing = existingStmt.get(req.params.id, req.userId) as Record<string, unknown> | undefined;
     if (!existing) {
       res.status(404).json({ error: "not_found" });
       return;
     }
-    const { title, description, dueDate, status } = req.body ?? {};
-    db.prepare(
+    let title = existing.title;
+    if (req.body && req.body.title !== undefined) title = req.body.title;
+    let description = existing.description;
+    if (req.body && req.body.description !== undefined) description = req.body.description;
+    let dueDate = existing.dueDate;
+    if (req.body && req.body.dueDate !== undefined) dueDate = req.body.dueDate;
+    let status = existing.status;
+    if (req.body && req.body.status !== undefined) status = req.body.status;
+    const updateStmt = db.prepare(
       "UPDATE tasks SET title = ?, description = ?, dueDate = ?, status = ? WHERE id = ?"
-    ).run(
-      title ?? existing.title,
-      description ?? existing.description,
-      dueDate ?? existing.dueDate,
-      status ?? existing.status,
-      req.params.id
     );
-    const updated = db.prepare("SELECT * FROM tasks WHERE id = ?").get(req.params.id);
+    updateStmt.run(title, description, dueDate, status, req.params.id);
+    const updatedStmt = db.prepare("SELECT * FROM tasks WHERE id = ?");
+    const updated = updatedStmt.get(req.params.id);
     res.status(200).json(updated);
   });
 
   router.delete("/:id", (req: AuthedRequest, res) => {
-    const existing = db
-      .prepare("SELECT id FROM tasks WHERE id = ? AND userId = ?")
-      .get(req.params.id, req.userId);
+    const existingStmt = db.prepare("SELECT id FROM tasks WHERE id = ? AND userId = ?");
+    const existing = existingStmt.get(req.params.id, req.userId);
     if (!existing) {
       res.status(404).json({ error: "not_found" });
       return;
     }
-    db.prepare("DELETE FROM tasks WHERE id = ?").run(req.params.id);
+    const deleteStmt = db.prepare("DELETE FROM tasks WHERE id = ?");
+    deleteStmt.run(req.params.id);
     res.status(204).send();
   });
 
