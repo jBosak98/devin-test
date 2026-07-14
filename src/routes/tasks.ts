@@ -2,54 +2,160 @@ import { Router } from "express";
 import type { Db } from "../db.js";
 import { authenticate, type AuthedRequest } from "../middleware/authenticate.js";
 
+interface TaskFields {
+  title: unknown;
+  description: unknown;
+  dueDate: unknown;
+  status: unknown;
+}
+
+interface CreateTaskInput {
+  title: string;
+  description: unknown;
+  dueDate: unknown;
+}
+
+function parsePositiveNumber(value: unknown, fallback: number): number {
+  if (value === undefined) {
+    return fallback;
+  }
+
+  const parsed = Number(value);
+  return Number.isNaN(parsed) || parsed < 1 ? fallback : parsed;
+}
+
+function parseCreateTaskInput(body: unknown): CreateTaskInput | undefined {
+  if (!body || typeof body !== "object") {
+    return undefined;
+  }
+
+  const input = body as Partial<TaskFields>;
+  if (
+    !input.title ||
+    typeof input.title !== "string" ||
+    input.title.length === 0
+  ) {
+    return undefined;
+  }
+
+  return {
+    title: input.title,
+    description: input.description ?? null,
+    dueDate: input.dueDate ?? null,
+  };
+}
+
+function mergeTaskFields(existing: TaskFields, body: unknown): TaskFields {
+  const changes =
+    body && typeof body === "object" ? (body as Partial<TaskFields>) : {};
+
+  return {
+    title: changes.title !== undefined ? changes.title : existing.title,
+    description:
+      changes.description !== undefined
+        ? changes.description
+        : existing.description,
+    dueDate: changes.dueDate !== undefined ? changes.dueDate : existing.dueDate,
+    status: changes.status !== undefined ? changes.status : existing.status,
+  };
+}
+
+function createTask(db: Db, userId: number | undefined, input: CreateTaskInput) {
+  const info = db
+    .prepare(
+      "INSERT INTO tasks (userId, title, description, dueDate, status) VALUES (?, ?, ?, ?, 'pending')"
+    )
+    .run(userId, input.title, input.description, input.dueDate);
+
+  return db.prepare("SELECT * FROM tasks WHERE id = ?").get(info.lastInsertRowid);
+}
+
+function listTasks(
+  db: Db,
+  userId: number | undefined,
+  pageSize: number,
+  offset: number
+) {
+  return db
+    .prepare("SELECT * FROM tasks WHERE userId = ? ORDER BY id LIMIT ? OFFSET ?")
+    .all(userId, pageSize, offset);
+}
+
+function countTasks(db: Db, userId: number | undefined): number {
+  const row = db
+    .prepare("SELECT COUNT(*) as total FROM tasks WHERE userId = ?")
+    .get(userId) as { total: number };
+
+  return row.total;
+}
+
+function findTaskForUser(
+  db: Db,
+  taskId: string,
+  userId: number | undefined
+): TaskFields | undefined {
+  return db
+    .prepare("SELECT * FROM tasks WHERE id = ? AND userId = ?")
+    .get(taskId, userId) as TaskFields | undefined;
+}
+
+function updateTask(db: Db, taskId: string, fields: TaskFields) {
+  db.prepare(
+    "UPDATE tasks SET title = ?, description = ?, dueDate = ?, status = ? WHERE id = ?"
+  ).run(
+    fields.title,
+    fields.description,
+    fields.dueDate,
+    fields.status,
+    taskId
+  );
+
+  return db.prepare("SELECT * FROM tasks WHERE id = ?").get(taskId);
+}
+
+function taskExistsForUser(
+  db: Db,
+  taskId: string,
+  userId: number | undefined
+): boolean {
+  return Boolean(
+    db
+      .prepare("SELECT id FROM tasks WHERE id = ? AND userId = ?")
+      .get(taskId, userId)
+  );
+}
+
+function deleteTask(db: Db, taskId: string): void {
+  db.prepare("DELETE FROM tasks WHERE id = ?").run(taskId);
+}
+
 export function tasksRouter(db: Db): Router {
   const router = Router();
   router.use(authenticate);
 
   router.post("/", (req: AuthedRequest, res) => {
-    if (!req.body || !req.body.title || typeof req.body.title !== "string" || req.body.title.length === 0) {
+    const input = parseCreateTaskInput(req.body);
+    if (!input) {
       res.status(400).json({ error: "title_required" });
       return;
     }
-    let description = null;
-    if (req.body.description !== undefined && req.body.description !== null) {
-      description = req.body.description;
-    }
-    let dueDate = null;
-    if (req.body.dueDate !== undefined && req.body.dueDate !== null) {
-      dueDate = req.body.dueDate;
-    }
-    const stmt = db.prepare(
-      "INSERT INTO tasks (userId, title, description, dueDate, status) VALUES (?, ?, ?, ?, 'pending')"
-    );
-    const info = stmt.run(req.userId, req.body.title, description, dueDate);
-    const getStmt = db.prepare("SELECT * FROM tasks WHERE id = ?");
-    const task = getStmt.get(info.lastInsertRowid);
+
+    const task = createTask(db, req.userId, input);
     res.status(201).json(task);
   });
 
   router.get("/", (req: AuthedRequest, res) => {
-    let page = 1;
-    if (req.query.page !== undefined) {
-      page = Number(req.query.page);
-      if (isNaN(page) || page < 1) page = 1;
-    }
-    let pageSize = 10;
-    if (req.query.pageSize !== undefined) {
-      pageSize = Number(req.query.pageSize);
-      if (isNaN(pageSize) || pageSize < 1) pageSize = 10;
-    }
+    const page = parsePositiveNumber(req.query.page, 1);
+    const pageSize = parsePositiveNumber(req.query.pageSize, 10);
     const offset = (page - 1) * pageSize;
-    const itemsStmt = db.prepare("SELECT * FROM tasks WHERE userId = ? ORDER BY id LIMIT ? OFFSET ?");
-    const items = itemsStmt.all(req.userId, pageSize, offset);
-    const countStmt = db.prepare("SELECT COUNT(*) as total FROM tasks WHERE userId = ?");
-    const countRow = countStmt.get(req.userId) as { total: number };
-    res.status(200).json({ items: items, total: countRow.total, page: page, pageSize: pageSize });
+    const items = listTasks(db, req.userId, pageSize, offset);
+    const total = countTasks(db, req.userId);
+
+    res.status(200).json({ items, total, page, pageSize });
   });
 
   router.get("/:id", (req: AuthedRequest, res) => {
-    const stmt = db.prepare("SELECT * FROM tasks WHERE id = ? AND userId = ?");
-    const task = stmt.get(req.params.id, req.userId);
+    const task = findTaskForUser(db, req.params.id, req.userId);
     if (!task) {
       res.status(404).json({ error: "not_found" });
       return;
@@ -58,38 +164,24 @@ export function tasksRouter(db: Db): Router {
   });
 
   router.patch("/:id", (req: AuthedRequest, res) => {
-    const existingStmt = db.prepare("SELECT * FROM tasks WHERE id = ? AND userId = ?");
-    const existing = existingStmt.get(req.params.id, req.userId) as Record<string, unknown> | undefined;
+    const existing = findTaskForUser(db, req.params.id, req.userId);
     if (!existing) {
       res.status(404).json({ error: "not_found" });
       return;
     }
-    let title = existing.title;
-    if (req.body && req.body.title !== undefined) title = req.body.title;
-    let description = existing.description;
-    if (req.body && req.body.description !== undefined) description = req.body.description;
-    let dueDate = existing.dueDate;
-    if (req.body && req.body.dueDate !== undefined) dueDate = req.body.dueDate;
-    let status = existing.status;
-    if (req.body && req.body.status !== undefined) status = req.body.status;
-    const updateStmt = db.prepare(
-      "UPDATE tasks SET title = ?, description = ?, dueDate = ?, status = ? WHERE id = ?"
-    );
-    updateStmt.run(title, description, dueDate, status, req.params.id);
-    const updatedStmt = db.prepare("SELECT * FROM tasks WHERE id = ?");
-    const updated = updatedStmt.get(req.params.id);
+
+    const fields = mergeTaskFields(existing, req.body);
+    const updated = updateTask(db, req.params.id, fields);
     res.status(200).json(updated);
   });
 
   router.delete("/:id", (req: AuthedRequest, res) => {
-    const existingStmt = db.prepare("SELECT id FROM tasks WHERE id = ? AND userId = ?");
-    const existing = existingStmt.get(req.params.id, req.userId);
-    if (!existing) {
+    if (!taskExistsForUser(db, req.params.id, req.userId)) {
       res.status(404).json({ error: "not_found" });
       return;
     }
-    const deleteStmt = db.prepare("DELETE FROM tasks WHERE id = ?");
-    deleteStmt.run(req.params.id);
+
+    deleteTask(db, req.params.id);
     res.status(204).send();
   });
 
