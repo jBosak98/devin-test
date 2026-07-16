@@ -9,6 +9,12 @@ export function createDb(path: string = ":memory:") {
       email TEXT UNIQUE NOT NULL,
       passwordHash TEXT NOT NULL
     );
+    CREATE TABLE IF NOT EXISTS failed_login_attempts (
+      email TEXT NOT NULL,
+      attemptedAt INTEGER NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS failed_login_attempts_email_attempted_at
+      ON failed_login_attempts(email, attemptedAt);
     CREATE TABLE IF NOT EXISTS tasks (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       userId INTEGER NOT NULL,
