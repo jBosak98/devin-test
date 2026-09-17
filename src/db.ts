@@ -16,10 +16,17 @@ export function createDb(path: string = ":memory:") {
       description TEXT,
       dueDate TEXT,
       status TEXT NOT NULL DEFAULT 'pending',
+      reminderSentAt TEXT,
       createdAt TEXT NOT NULL DEFAULT (datetime('now')),
       FOREIGN KEY (userId) REFERENCES users(id)
     );
   `);
+
+  const taskColumns = db.prepare("PRAGMA table_info(tasks)").all() as Array<{ name: string }>;
+  if (!taskColumns.some((column) => column.name === "reminderSentAt")) {
+    db.exec("ALTER TABLE tasks ADD COLUMN reminderSentAt TEXT");
+  }
+
   return db;
 }
 
